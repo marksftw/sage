@@ -53,9 +53,10 @@ services:
       - net.ipv4.tcp_keepalive_probes=3   # Give up after 3 failed probes (default 9)
     healthcheck:
       # Avoid connection churn / broken-pipe noise by issuing a real JSON-RPC request.
+      # Uses bash /dev/tcp since nc is not available in the JRE image.
       test:
         - CMD-SHELL
-        - 'echo "{\"jsonrpc\":\"2.0\",\"method\":\"listAccounts\",\"id\":1}" | timeout 5 nc localhost 7583 | grep -q result'
+        - 'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/7583 && echo ''{\"jsonrpc\":\"2.0\",\"method\":\"listAccounts\",\"id\":1}'' >&3 && grep -q result <&3"'
       interval: 30s
       timeout: 10s
       retries: 3
@@ -68,7 +69,7 @@ services:
     container_name: sage-signal-cli-perms
     volumes:
       - signal-cli-data:/signal-cli-data
-    entrypoint: ["sh", "-c", "chmod o+rX /signal-cli-data/.local/share/signal-cli/attachments 2>/dev/null || true"]
+    entrypoint: ["sh", "-c", "chmod o+rX /signal-cli-data/.local /signal-cli-data/.local/share /signal-cli-data/.local/share/signal-cli /signal-cli-data/.local/share/signal-cli/attachments 2>/dev/null; chmod -R o+r /signal-cli-data/.local/share/signal-cli/attachments 2>/dev/null || true"]
     depends_on:
       signal-cli:
         condition: service_healthy
@@ -79,6 +80,20 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: sage
+    command:
+      - /bin/bash
+      - -c
+      - |
+        # Auto-start Syncthing if installed in any agent workspace
+        for st in /workspace/*/syncthing/syncthing; do
+          if [ -x "$$st" ]; then
+            home_dir="$$(dirname "$$st" | sed 's|/syncthing$$||')/.config/syncthing"
+            if [ -d "$$home_dir" ]; then
+              "$$st" -home="$$home_dir" -gui-address=0.0.0.0:8384 -no-browser &
+            fi
+          fi
+        done
+        exec /app/sage
     depends_on:
       postgres:
         condition: service_healthy
